@@ -15,7 +15,7 @@ CHILD_PID=""
 as_runner() {
   # Secrets stay in this root supervisor. Workflow processes receive only a clean env.
   env -u GITHUB_PAT -u RENDER_API_KEY -u GITHUB_WEBHOOK_SECRET \
-    -u RENDER_BASE_SERVICE_ID -u RENDER_SERVICE_ID \
+    -u RENDER_BASE_SERVICE_ID -u RENDER_SERVICE_ID -u REDIS_URL \
     runuser -u runner -- env \
     HOME=/home/runner USER=runner LOGNAME=runner \
     XDG_RUNTIME_DIR=/run/user/1000 \
