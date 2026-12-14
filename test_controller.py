@@ -157,7 +157,7 @@ class DispatcherTests(unittest.TestCase):
 
     @patch.object(controller, "trusted_workflow_run", return_value=True)
     @patch.object(controller, "render_create_job", side_effect=HTTPError("https://render.invalid", 429, "rate limited", {}, BytesIO()))
-    def test_rate_limit_releases_reservation_for_retry(self, create, trusted):
+    def test_rate_limit_releases_reservation_for_manual_redelivery(self, create, trusted):
         status, _ = self.send(signature=self.signature)
         self.assertEqual(status, 502)
         self.assertIsNone(self.redis.get("orvex:ci:workflow-job:12345"))
@@ -171,7 +171,7 @@ class DispatcherTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"GITHUB_PAT": "fine-grained-test-token"})
     @patch("controller.urlopen")
-    def test_trusted_run_queries_github_source_repository(self, urlopen_mock):
+    def test_trusted_run_queries_github_source_repository_and_push_event(self, urlopen_mock):
         class FakeResponse:
             def __enter__(self):
                 return self
@@ -179,6 +179,7 @@ class DispatcherTests(unittest.TestCase):
                 return False
             def read(self):
                 return json.dumps({
+                    "event": "push",
                     "head_branch": "main",
                     "head_repository": {"full_name": controller.REPO},
                 }).encode()
@@ -198,8 +199,26 @@ class DispatcherTests(unittest.TestCase):
                 return False
             def read(self):
                 return json.dumps({
+                    "event": "push",
                     "head_branch": "main",
                     "head_repository": {"full_name": "attacker/other"},
+                }).encode()
+        urlopen_mock.return_value = FakeResponse()
+        self.assertFalse(controller.trusted_workflow_run("67890"))
+
+    @patch.dict(os.environ, {"GITHUB_PAT": "fine-grained-test-token"})
+    @patch("controller.urlopen")
+    def test_trusted_run_rejects_pull_request_event_even_on_main(self, urlopen_mock):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({
+                    "event": "pull_request",
+                    "head_branch": "main",
+                    "head_repository": {"full_name": controller.REPO},
                 }).encode()
         urlopen_mock.return_value = FakeResponse()
         self.assertFalse(controller.trusted_workflow_run("67890"))
