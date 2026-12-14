@@ -1,6 +1,6 @@
 services:
   - type: worker
-    name: gha-runner
+    name: orvex-gha-runner
     runtime: docker
     region: oregon
     plan: standard
@@ -12,8 +12,8 @@ services:
       - key: GITHUB_PAT
         sync: false
       - key: GITHUB_REPO
-        value: false
+        value: 1826Sow/Orvex
       - key: RUNNER_LABELS
-        value: self-hosted,render,linux,x64
+        value: self-hosted,linux,x64,orvex-ci
       - key: RUNNER_NAME_PREFIX
-        value: render-runner
+        value: orvex-ci
