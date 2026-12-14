@@ -5,7 +5,7 @@ cd "$ROOT"
 echo "[1/4] Bash syntax"
 bash -n entrypoint.sh
 echo "[2/4] Python syntax"
-python3 -m py_compile controller.py tests/test_controller.py
+python3 -m py_compile controller.py test_controller.py
 echo "[3/4] Unit tests"
 python3 -m unittest discover -s tests -v
 echo "[4/4] Blueprint and security policy"
