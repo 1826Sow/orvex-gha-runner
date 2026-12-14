@@ -12,7 +12,8 @@ grep -Fq '"orvex-ci" not in labels' controller.py
 echo "[4/5] HMAC verification and branch restriction"
 grep -Fq 'hmac.compare_digest' controller.py
 grep -Fq 'head_branch") != "main"' controller.py
-grep -Fq 'head_repository.get("full_name") != REPO' controller.py
+grep -Fq 'def trusted_workflow_run(run_id):' controller.py
+grep -Fq 'head_repo.get("full_name") == REPO' controller.py
 echo "[5/5] Privileged credentials scrubbed from workflow environment"
 grep -Fq 'env -u GITHUB_PAT -u RENDER_API_KEY -u GITHUB_WEBHOOK_SECRET' entrypoint.sh
 grep -Fq -- '--ephemeral' entrypoint.sh
