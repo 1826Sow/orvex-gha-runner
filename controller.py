@@ -35,7 +35,8 @@ def store():
         )
     return _store
 
-def trusted_workflow_run(run_id):
+def trusted_workflow_run(run_id, job_branch="main"):
+    """Trust main pushes and same-repository PRs targeting main; reject forks."""
     token = required("GITHUB_PAT")
     request = Request(
         f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}",
@@ -49,12 +50,32 @@ def trusted_workflow_run(run_id):
     with urlopen(request, timeout=3) as response:
         run = json.loads(response.read().decode())
     head_repo = run.get("head_repository") or {}
-    # Only push runs from the private repository's protected main branch are trusted.
-    return (
-        run.get("event") == "push"
-        and run.get("head_branch") == "main"
-        and head_repo.get("full_name") == REPO
-    )
+    event = run.get("event")
+    if event == "push":
+        return (
+            run.get("head_branch") == "main"
+            and job_branch == "main"
+            and head_repo.get("full_name") == REPO
+        )
+    if event != "pull_request" or head_repo.get("full_name") != REPO:
+        return False
+    if run.get("head_branch") != job_branch:
+        return False
+    # The workflow-run API supplies the PR base/head repositories. Fail closed
+    # when that association is missing, targets another base, or comes from a fork.
+    for pull_request in run.get("pull_requests") or []:
+        base = pull_request.get("base") or {}
+        head = pull_request.get("head") or {}
+        base_repo = base.get("repo") or {}
+        pr_head_repo = head.get("repo") or {}
+        if (
+            base.get("ref") == "main"
+            and base_repo.get("full_name") == REPO
+            and head.get("ref") == job_branch
+            and pr_head_repo.get("full_name") == REPO
+        ):
+            return True
+    return False
 
 def render_create_job():
     api_key = required("RENDER_API_KEY")
@@ -122,15 +143,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(403, "repository not allowed")
             if "orvex-ci" not in set(job.get("labels") or []):
                 return self.respond(202, "job does not target ORVEX runner")
-            if job.get("head_branch") != "main":
-                return self.respond(403, "only trusted main branch jobs are allowed")
-
             job_id = str(job.get("id", ""))
             run_id = str(job.get("run_id", ""))
             if not job_id.isdigit() or not run_id.isdigit():
                 return self.respond(400, "missing workflow job or run id")
-            if not trusted_workflow_run(run_id):
-                return self.respond(403, "workflow run is not a trusted push to main")
+            if not trusted_workflow_run(run_id, job.get("head_branch", "")):
+                return self.respond(403, "workflow run is not a trusted main push or same-repository PR")
 
             # Redis SET NX is atomic across dispatcher instances and survives restarts
             # when the Render Key Value store uses paid journal+snapshot persistence.
