@@ -1,0 +1,157 @@
+import hashlib
+import hmac
+import json
+import os
+import sys
+import types
+import unittest
+from io import BytesIO
+from unittest.mock import patch
+
+class FakeRedis:
+    def __init__(self):
+        self.data = {}
+    def ping(self):
+        return True
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.data:
+            return None
+        self.data[key] = value
+        return True
+    def delete(self, key):
+        self.data.pop(key, None)
+    def get(self, key):
+        return self.data.get(key)
+
+fake_redis_module = types.ModuleType("redis")
+fake_redis_module.Redis = types.SimpleNamespace(from_url=lambda *a, **k: FakeRedis())
+sys.modules.setdefault("redis", fake_redis_module)
+sys.path.insert(0, os.path.dirname(__file__))
+import controller
+
+class Response:
+    def __init__(self):
+        self.status = None
+        self.body = b""
+        self.headers = {}
+    def send_response(self, status):
+        self.status = status
+    def send_header(self, key, value):
+        self.headers[key] = value
+    def end_headers(self):
+        pass
+    def write(self, body):
+        self.body = body
+
+class Harness(controller.Handler):
+    def __init__(self, payload, event="workflow_job", signature=None):
+        self.headers = {
+            "Content-Length": str(len(payload)),
+            "X-GitHub-Event": event,
+            "X-Hub-Signature-256": signature or "",
+        }
+        self.rfile = BytesIO(payload)
+        self.response = Response()
+        self.wfile = types.SimpleNamespace(write=self.response.write)
+    def send_response(self, status):
+        self.response.send_response(status)
+    def send_header(self, key, value):
+        self.response.send_header(key, value)
+    def end_headers(self):
+        self.response.end_headers()
+    def log_message(self, *args):
+        pass
+
+class DispatcherTests(unittest.TestCase):
+    def setUp(self):
+        self.redis = FakeRedis()
+        controller._store = self.redis
+        self.env = patch.dict(os.environ, {
+            "GITHUB_WEBHOOK_SECRET": "test-secret",
+            "GITHUB_PAT": "not-a-real-token",
+            "RENDER_API_KEY": "not-a-real-key",
+            "RENDER_BASE_SERVICE_ID": "srv-test",
+            "REDIS_URL": "redis://test",
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.payload = {
+            "action": "queued",
+            "repository": {"full_name": controller.REPO, "private": True},
+            "workflow_job": {
+                "id": 12345, "run_id": 67890, "head_branch": "main",
+                "labels": ["self-hosted", "orvex-ci"],
+            },
+        }
+        self.raw = json.dumps(self.payload).encode()
+        self.signature = "sha256=" + hmac.new(
+            b"test-secret", self.raw, hashlib.sha256
+        ).hexdigest()
+
+    def send(self, raw=None, signature=None, event="workflow_job"):
+        handler = Harness(raw if raw is not None else self.raw, event, signature)
+        handler.do_POST()
+        return handler.response.status, handler.response.body
+
+    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "render_create_job", return_value={"id": "job-test"})
+    def test_valid_webhook_creates_one_job(self, create, trusted):
+        status, _ = self.send(signature=self.signature)
+        self.assertEqual(status, 202)
+        create.assert_called_once_with()
+        self.assertEqual(self.redis.get("orvex:ci:workflow-job:12345"), "created:job-test")
+
+    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "render_create_job", return_value={"id": "job-test"})
+    def test_duplicate_delivery_is_suppressed(self, create, trusted):
+        self.send(signature=self.signature)
+        status, _ = self.send(signature=self.signature)
+        self.assertEqual(status, 202)
+        create.assert_called_once()
+
+    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "render_create_job")
+    def test_invalid_signature_rejected(self, create, trusted):
+        status, _ = self.send(signature="sha256=invalid")
+        self.assertEqual(status, 401)
+        create.assert_not_called()
+
+    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "render_create_job")
+    def test_pull_request_branch_rejected(self, create, trusted):
+        self.payload["workflow_job"]["head_branch"] = "feature"
+        raw = json.dumps(self.payload).encode()
+        sig = "sha256=" + hmac.new(b"test-secret", raw, hashlib.sha256).hexdigest()
+        status, _ = self.send(raw, sig)
+        self.assertEqual(status, 403)
+        create.assert_not_called()
+
+    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "render_create_job")
+    def test_wrong_repository_rejected(self, create, trusted):
+        self.payload["repository"]["full_name"] = "attacker/repo"
+        raw = json.dumps(self.payload).encode()
+        sig = "sha256=" + hmac.new(b"test-secret", raw, hashlib.sha256).hexdigest()
+        status, _ = self.send(raw, sig)
+        self.assertEqual(status, 403)
+        create.assert_not_called()
+
+    @patch.object(controller, "trusted_workflow_run", return_value=False)
+    @patch.object(controller, "render_create_job")
+    def test_untrusted_workflow_source_rejected(self, create, trusted):
+        status, _ = self.send(signature=self.signature)
+        self.assertEqual(status, 403)
+        create.assert_not_called()
+
+    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "render_create_job")
+    def test_missing_runner_label_ignored(self, create, trusted):
+        self.payload["workflow_job"]["labels"] = ["self-hosted"]
+        raw = json.dumps(self.payload).encode()
+        sig = "sha256=" + hmac.new(b"test-secret", raw, hashlib.sha256).hexdigest()
+        status, _ = self.send(raw, sig)
+        self.assertEqual(status, 202)
+        create.assert_not_called()
+
+if __name__ == "__main__":
+    unittest.main()
