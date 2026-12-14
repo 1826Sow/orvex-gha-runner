@@ -19,7 +19,7 @@ Render documents that One-Off Jobs use the base service's latest successful buil
 - The Render web service holds the GitHub PAT, Render API key, and webhook secret. They are never printed.
 - The runner supervisor runs as root and strips all three credentials from the environment passed to UID 1000 workflow processes.
 - The runner installation is writable by UID 1000, but each One-Off Job is a separate disposable instance; no runner filesystem is intentionally reused between jobs.
-- The dispatcher accepts only signed `workflow_job: queued` events for private `1826Sow/Orvex`, with `orvex-ci` label and `head_branch == main`.
+- The dispatcher accepts only signed `workflow_job: queued` events for private `1826Sow/Orvex`, with `orvex-ci` label, `head_branch == main`, and `head_repository.full_name == 1826Sow/Orvex`.
 - Initial duplicate suppression is in-memory. A dispatcher restart can lose this cache; add durable idempotency before enabling high-volume or production-critical CI.
 - This is not a claim that arbitrary untrusted code is safe. Keep untrusted PRs and fork workflows on GitHub-hosted runners. Protect `main`, require review, and restrict workflow-file changes.
 - The Render API's documented Create Job body exposes `startCommand` and optional `planId`; job environment is inherited from the base service. The supervisor therefore must scrub privileged variables before launching the runner process.
