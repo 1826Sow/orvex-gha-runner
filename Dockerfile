@@ -1,6 +1,6 @@
-ARG RUNNER_VERSION=2.336.0
+ARG RUNNER_VERSION=2.339.0
 ARG RUNNER_ARCH=x64
-ARG RUNNER_SHA256=04cf0be1aff4c3ec3554466c39124ca250e3effd8873bb7e8d68535aa9505d5d
+ARG RUNNER_SHA256=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
 
 FROM debian:bookworm-slim AS downloader
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar \
