@@ -118,9 +118,9 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(status, 401)
         create.assert_not_called()
 
-    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "trusted_workflow_run", return_value=False)
     @patch.object(controller, "render_create_job")
-    def test_pull_request_branch_rejected(self, create, trusted):
+    def test_untrusted_pull_request_branch_rejected(self, create, trusted):
         self.payload["workflow_job"]["head_branch"] = "feature"
         raw = json.dumps(self.payload).encode()
         sig = "sha256=" + hmac.new(b"test-secret", raw, hashlib.sha256).hexdigest()
@@ -222,6 +222,70 @@ class DispatcherTests(unittest.TestCase):
                 }).encode()
         urlopen_mock.return_value = FakeResponse()
         self.assertFalse(controller.trusted_workflow_run("67890"))
+
+
+    @patch.dict(os.environ, {"GITHUB_PAT": "fine-grained-test-token"})
+    @patch("controller.urlopen")
+    def test_trusted_same_repository_pull_request_to_main(self, urlopen_mock):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({
+                    "event": "pull_request",
+                    "head_branch": "feature",
+                    "head_repository": {"full_name": controller.REPO},
+                    "pull_requests": [{
+                        "base": {"ref": "main", "repo": {"full_name": controller.REPO}},
+                        "head": {"ref": "feature", "repo": {"full_name": controller.REPO}},
+                    }],
+                }).encode()
+        urlopen_mock.return_value = FakeResponse()
+        self.assertTrue(controller.trusted_workflow_run("67890", "feature"))
+
+    @patch.dict(os.environ, {"GITHUB_PAT": "fine-grained-test-token"})
+    @patch("controller.urlopen")
+    def test_trusted_run_rejects_fork_pull_request(self, urlopen_mock):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({
+                    "event": "pull_request",
+                    "head_branch": "feature",
+                    "head_repository": {"full_name": "attacker/Orvex"},
+                    "pull_requests": [{
+                        "base": {"ref": "main", "repo": {"full_name": controller.REPO}},
+                        "head": {"ref": "feature", "repo": {"full_name": "attacker/Orvex"}},
+                    }],
+                }).encode()
+        urlopen_mock.return_value = FakeResponse()
+        self.assertFalse(controller.trusted_workflow_run("67890", "feature"))
+
+    @patch.dict(os.environ, {"GITHUB_PAT": "fine-grained-test-token"})
+    @patch("controller.urlopen")
+    def test_trusted_run_rejects_pull_request_to_non_main_base(self, urlopen_mock):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({
+                    "event": "pull_request",
+                    "head_branch": "feature",
+                    "head_repository": {"full_name": controller.REPO},
+                    "pull_requests": [{
+                        "base": {"ref": "release", "repo": {"full_name": controller.REPO}},
+                        "head": {"ref": "feature", "repo": {"full_name": controller.REPO}},
+                    }],
+                }).encode()
+        urlopen_mock.return_value = FakeResponse()
+        self.assertFalse(controller.trusted_workflow_run("67890", "feature"))
 
 if __name__ == "__main__":
     unittest.main()
