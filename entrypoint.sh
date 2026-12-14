@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+# ORVEX CI: one disposable Render One-Off Job handles exactly one GitHub job.
+set -Eeuo pipefail
 
 : "${GITHUB_PAT:?required}"
 : "${GITHUB_REPO:?required}"
@@ -12,89 +13,69 @@ CONFIGURED=false
 CHILD_PID=""
 
 as_runner() {
-  # Keep the repository administration credential in the root supervisor only.
-  # The runner user receives only the minimum environment needed to execute jobs.
-  env -u GITHUB_PAT runuser -u runner -- env \
+  # Secrets stay in this root supervisor. Workflow processes receive only a clean env.
+  env -u GITHUB_PAT -u RENDER_API_KEY -u GITHUB_WEBHOOK_SECRET \
+    -u RENDER_BASE_SERVICE_ID -u RENDER_SERVICE_ID \
+    runuser -u runner -- env \
     HOME=/home/runner USER=runner LOGNAME=runner \
     XDG_RUNTIME_DIR=/run/user/1000 \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     "$@"
 }
 
-cleanup() {
-  if [ -n "$CHILD_PID" ] && kill -0 "$CHILD_PID" 2>/dev/null; then
-    echo "Stopping runner process (pid $CHILD_PID)..."
-    kill -TERM "$CHILD_PID" 2>/dev/null || true
-    wait "$CHILD_PID" || true
-  fi
-  if [ "$CONFIGURED" = true ]; then
-    echo "Deregistering runner ${RUNNER_NAME}..."
-    deregister || echo "Warning: deregistration failed"
-  fi
-  exit 0
-}
-trap cleanup SIGTERM SIGINT
-
 mint_token() {
   local endpoint="$1"
-  local token
-  token="$(curl --fail --silent --show-error --retry 3 \
-    -X POST \
+  curl --fail --silent --show-error --retry 3 -X POST \
     -H "Authorization: Bearer ${GITHUB_PAT}" \
     -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" \
     "https://api.github.com/repos/${GITHUB_REPO}/actions/runners/${endpoint}" \
-    | jq -er '.token')"
-  [ -n "$token" ] || { echo "GitHub returned an empty token" >&2; return 1; }
-  printf '%s' "$token"
-}
-
-register() {
-  local reg_token
-  reg_token="$(mint_token registration-token)"
-  as_runner ./config.sh --unattended --ephemeral \
-    --url "https://github.com/${GITHUB_REPO}" \
-    --token "${reg_token}" \
-    --name "${RUNNER_NAME}" \
-    --labels "${RUNNER_LABELS}" \
-    --work "${RUNNER_WORKDIR}" \
-    --replace
-  CONFIGURED=true
+    | jq -er '.token'
 }
 
 deregister() {
   local rm_token
-  rm_token="$(mint_token remove-token)"
+  rm_token="$(mint_token remove-token)" || return 1
   as_runner ./config.sh remove --token "${rm_token}"
   CONFIGURED=false
 }
 
-FAILURES=0
-while true; do
-  if ! register; then
-    FAILURES=$((FAILURES + 1))
-    backoff=$(( FAILURES > 6 ? 300 : 5 * (2 ** (FAILURES - 1)) ))
-    echo "Registration failed (${FAILURES}); retrying in ${backoff}s..."
-    sleep "$backoff"
-    continue
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  if [ -n "$CHILD_PID" ] && kill -0 "$CHILD_PID" 2>/dev/null; then
+    kill -TERM "$CHILD_PID" 2>/dev/null || true
+    wait "$CHILD_PID" || true
   fi
+  if [ "$CONFIGURED" = true ]; then
+    deregister || echo "Runner cleanup warning: GitHub may already have removed this ephemeral runner."
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
-  as_runner ./run.sh --once &
-  CHILD_PID=$!
-  if wait "$CHILD_PID"; then
-    RUN_EXIT=0
-  else
-    RUN_EXIT=$?
-  fi
-  CHILD_PID=""
-  CONFIGURED=false
+echo "Registering one ephemeral runner for ${GITHUB_REPO}..."
+REG_TOKEN="$(mint_token registration-token)"
+as_runner ./config.sh --unattended --ephemeral \
+  --url "https://github.com/${GITHUB_REPO}" \
+  --token "${REG_TOKEN}" \
+  --name "${RUNNER_NAME}" \
+  --labels "${RUNNER_LABELS}" \
+  --work "${RUNNER_WORKDIR}"
+CONFIGURED=true
 
-  if [ "$RUN_EXIT" -ne 0 ]; then
-    FAILURES=$((FAILURES + 1))
-    backoff=$(( FAILURES > 6 ? 300 : 5 * (2 ** (FAILURES - 1)) ))
-    echo "run.sh exited ${RUN_EXIT} (${FAILURES} consecutive failures); retrying in ${backoff}s..."
-    sleep "$backoff"
-  else
-    FAILURES=0
-  fi
-done
+echo "Waiting for exactly one ORVEX CI job (maximum 6 hours)..."
+set +e
+as_runner timeout --signal=TERM --kill-after=60s 6h ./run.sh --once &
+CHILD_PID=$!
+wait "$CHILD_PID"
+RUN_EXIT=$?
+CHILD_PID=""
+set -e
+
+# GitHub automatically removes an --ephemeral runner after its single job.
+CONFIGURED=false
+echo "One-off runner finished with exit code ${RUN_EXIT}; Render will destroy this job instance."
+exit "$RUN_EXIT"
