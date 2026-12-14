@@ -88,6 +88,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(202, "job does not target ORVEX runner")
             if job.get("head_branch") != "main":
                 return self.respond(403, "only trusted main branch jobs are allowed")
+            head_repository = job.get("head_repository") or {}
+            if head_repository.get("full_name") != REPO:
+                return self.respond(403, "workflow head repository is not trusted")
 
             job_id = str(job.get("id", ""))
             if not job_id.isdigit():
