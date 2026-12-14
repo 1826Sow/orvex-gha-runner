@@ -136,10 +136,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = render_create_job()
             except HTTPError as exc:
-                # A 4xx response means Render rejected the request. Release the key
-                # so GitHub's retry can safely attempt it again. Keep it for 5xx,
-                # where acceptance may be ambiguous and duplicate execution is riskier.
-                if 400 <= exc.code < 500 and exc.code != 429:
+                # Any 4xx response (including 429) is a definite rejection.
+                # Release the key so a webhook retry can safely attempt again.
+                # Keep it for 5xx, where acceptance may be ambiguous.
+                if 400 <= exc.code < 500:
                     store().delete(key)
                 raise
             except (URLError, TimeoutError):
