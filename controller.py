@@ -46,7 +46,7 @@ def trusted_workflow_run(run_id):
         },
         method="GET",
     )
-    with urlopen(request, timeout=8) as response:
+    with urlopen(request, timeout=3) as response:
         run = json.loads(response.read().decode())
     head_repo = run.get("head_repository") or {}
     # Only push runs from the private repository's protected main branch are trusted.
