@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-venv \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir 'redis==6.4.0'
+    && /opt/venv/bin/pip install --no-cache-dir 'redis==6.4.0' 'PyYAML==6.0.3'
 
 RUN groupadd --gid 1000 runner \
     && useradd --uid 1000 --gid runner --create-home --shell /bin/bash runner \
