@@ -7,7 +7,7 @@ bash -n entrypoint.sh
 echo "[2/4] Python syntax"
 python3 -m py_compile controller.py test_controller.py
 echo "[3/4] Unit tests"
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s . -p 'test_*.py' -v
 echo "[4/4] Blueprint and security policy"
 python3 - <<'PY'
 import yaml
