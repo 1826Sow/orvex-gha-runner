@@ -56,6 +56,13 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+echo "Checking rootless Podman support before accepting workflow code..."
+PODMAN_ROOTLESS="$(as_runner podman info --format '{{.Host.Security.Rootless}}')"
+if [ "$PODMAN_ROOTLESS" != "true" ]; then
+  echo "Rootless Podman is unavailable in this Render job environment; refusing to run workflow."
+  exit 78
+fi
+
 echo "Registering one ephemeral runner for ${GITHUB_REPO}..."
 REG_TOKEN="$(mint_token registration-token)"
 as_runner ./config.sh --unattended --ephemeral \
