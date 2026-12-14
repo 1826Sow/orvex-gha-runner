@@ -1,0 +1,37 @@
+name: Runner CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, "hardening/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Validate runner source and unit tests
+        run: |
+          python -m pip install 'redis==6.4.0' 'PyYAML==6.0.3'
+          bash -n entrypoint.sh
+          python -m py_compile controller.py test_controller.py
+          python -m unittest discover -s . -p 'test_*.py' -v
+          python - <<'PY'
+          import yaml
+          with open("render.yaml", encoding="utf-8") as f:
+              config = yaml.safe_load(f)
+          service = next(s for s in config["services"] if s["name"] == "orvex-ci-dispatcher")
+          assert service["plan"] == "0.5c-512mb"
+          env = {v["key"]: v for v in service["envVars"]}
+          assert env["ORVEX_RUNNER_PLAN_ID"]["value"] == "2c-4g"
+          assert env["REDIS_URL"]["sync"] is False
+          print("Render Blueprint validation passed")
+          PY
