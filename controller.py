@@ -46,10 +46,15 @@ def trusted_workflow_run(run_id):
         },
         method="GET",
     )
-    with urlopen(request, timeout=15) as response:
+    with urlopen(request, timeout=8) as response:
         run = json.loads(response.read().decode())
     head_repo = run.get("head_repository") or {}
-    return run.get("head_branch") == "main" and head_repo.get("full_name") == REPO
+    # Only push runs from the private repository's protected main branch are trusted.
+    return (
+        run.get("event") == "push"
+        and run.get("head_branch") == "main"
+        and head_repo.get("full_name") == REPO
+    )
 
 def render_create_job():
     api_key = required("RENDER_API_KEY")
@@ -68,11 +73,11 @@ def render_create_job():
         },
         method="POST",
     )
-    with urlopen(request, timeout=20) as response:
+    with urlopen(request, timeout=8) as response:
         return json.loads(response.read().decode())
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ORVEX-CI-Dispatcher/1.1"
+    server_version = "ORVEX-CI-Dispatcher/1.2"
 
     def respond(self, code, message):
         body = json.dumps({"status": message}).encode()
@@ -125,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
             if not job_id.isdigit() or not run_id.isdigit():
                 return self.respond(400, "missing workflow job or run id")
             if not trusted_workflow_run(run_id):
-                return self.respond(403, "workflow run is not from trusted main repository")
+                return self.respond(403, "workflow run is not a trusted push to main")
 
             # Redis SET NX is atomic across dispatcher instances and survives restarts
             # when the Render Key Value store uses paid journal+snapshot persistence.
@@ -136,9 +141,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = render_create_job()
             except HTTPError as exc:
-                # Any 4xx response (including 429) is a definite rejection.
-                # Release the key so a webhook retry can safely attempt again.
-                # Keep it for 5xx, where acceptance may be ambiguous.
+                # A definite 4xx rejection releases the reservation. GitHub does NOT
+                # automatically redeliver failed webhooks; an operator must redeliver.
+                # Keep the key for 5xx, where acceptance may be ambiguous.
                 if 400 <= exc.code < 500:
                     store().delete(key)
                 raise
@@ -156,8 +161,8 @@ class Handler(BaseHTTPRequestHandler):
             }), flush=True)
             return self.respond(202, "one-off runner requested")
         except HTTPError as exc:
-            print(f"Render API HTTP error: {exc.code}", flush=True)
-            return self.respond(502, "Render API rejected or could not confirm job creation")
+            print(f"External API HTTP error: {exc.code}", flush=True)
+            return self.respond(502, "external API rejected or could not confirm job creation")
         except (URLError, TimeoutError) as exc:
             print(f"External API connection error: {type(exc).__name__}", flush=True)
             return self.respond(502, "external API outcome uncertain; duplicate suppressed")
