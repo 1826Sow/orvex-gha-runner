@@ -45,6 +45,7 @@ class Response:
 
 class Harness(controller.Handler):
     def __init__(self, payload, event="workflow_job", signature=None):
+        self.path = "/github-webhook"
         self.headers = {
             "Content-Length": str(len(payload)),
             "X-GitHub-Event": event,
