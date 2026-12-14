@@ -24,7 +24,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN groupadd --gid 1000 runner \
     && useradd --uid 1000 --gid runner --create-home --shell /bin/bash runner \
     && echo "runner:100000:65536" >> /etc/subuid \
-    && echo "runner:100000:65536" >> /etc/subgid
+    && echo "runner:100000:65536" >> /etc/subgid \
+    && mkdir -p /opt/orvex
 
 COPY --from=downloader --chown=runner:runner /opt/actions-runner /opt/actions-runner
 RUN mkdir -p /run/user/1000 /home/runner/.local/share/containers \
