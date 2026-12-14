@@ -3,10 +3,8 @@ ARG RUNNER_ARCH=x64
 ARG RUNNER_SHA256=04cf0be1aff4c3ec3554466c39124ca250e3effd8873bb7e8d68535aa9505d5d
 
 FROM debian:bookworm-slim AS downloader
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      curl ca-certificates tar \
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar \
     && rm -rf /var/lib/apt/lists/*
-
 ARG RUNNER_VERSION
 ARG RUNNER_ARCH
 ARG RUNNER_SHA256
@@ -20,6 +18,7 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl ca-certificates jq git tar gnupg lsb-release libicu72 \
       util-linux podman podman-docker uidmap fuse-overlayfs slirp4netns dbus-user-session \
+      python3 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 1000 runner \
@@ -32,9 +31,8 @@ RUN mkdir -p /run/user/1000 /home/runner/.local/share/containers \
     && chown -R runner:runner /opt/actions-runner /home/runner /run/user/1000
 
 COPY entrypoint.sh /opt/actions-runner/entrypoint.sh
-RUN chmod 0755 /opt/actions-runner/entrypoint.sh
+COPY controller.py /opt/orvex/controller.py
+RUN chmod 0755 /opt/actions-runner/entrypoint.sh /opt/orvex/controller.py
 
-# Root supervises registration; workflow steps execute as the unprivileged runner user.
-USER root
 WORKDIR /opt/actions-runner
-ENTRYPOINT ["/opt/actions-runner/entrypoint.sh"]
+CMD ["python3", "/opt/orvex/controller.py"]
