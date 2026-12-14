@@ -2,14 +2,16 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+if [ -x /opt/venv/bin/python ]; then PYTHON_BIN="/opt/venv/bin/python"; fi
 echo "[1/4] Bash syntax"
 bash -n entrypoint.sh
 echo "[2/4] Python syntax"
-python3 -m py_compile controller.py test_controller.py
+$PYTHON_BIN -m py_compile controller.py test_controller.py
 echo "[3/4] Unit tests"
-python3 -m unittest discover -s . -p 'test_*.py' -v
+$PYTHON_BIN -m unittest discover -s . -p 'test_*.py' -v
 echo "[4/4] Blueprint and security policy"
-python3 - <<'PY'
+$PYTHON_BIN - <<'PY'
 import yaml
 with open("render.yaml", encoding="utf-8") as stream:
     blueprint = yaml.safe_load(stream)
