@@ -1,85 +1,69 @@
-# Self-hosted GitHub Actions Runner on Render
+# ORVEX CI — on-demand Render runner
 
-This repository contains a Render Blueprint (`render.yaml`) and Dockerfile that deploys an ephemeral, self-hosted GitHub Actions runner as a background worker on Render.
+**Scope:** dedicated CI infrastructure for the private `1826Sow/Orvex` repository only. This public repository contains runner infrastructure, not ORVEX application code.
 
-## How it works
+## Architecture v3: webhook dispatcher + disposable One-Off Job
 
-- **Ephemeral lifecycle:** The runner registers to GitHub, accepts exactly one job, deregisters, then loops to accept the next job. This matches GitHub's guidance for autoscaled self-hosted runners and ensures a clean environment per job.
-- **Rootless Podman:** Workflows can use `docker build`/`docker run` via Podman, which runs in rootless mode (no privileged container access needed). This is validated immediately after deploy.
-- **Automatic re-registration:** The entrypoint mints a fresh GitHub registration token via the REST API before each cycle, avoiding token expiry issues.
-- **Graceful shutdown:** SIGTERM handling lets in-flight jobs finish within `maxShutdownDelaySeconds` (default 300s) before the runner deregisters.
+1. GitHub sends a `workflow_job` webhook when a job is queued.
+2. The Render web service verifies the HMAC signature, exact private repository, `orvex-ci` label, and `main` branch.
+3. It queries GitHub's workflow-run API and confirms either a push to `main` or a same-repository `pull_request` targeting `main`; fork PRs and other events are rejected.
+4. It atomically reserves the GitHub workflow-job ID in Render Key Value (Redis-compatible) using `SET NX`.
+5. It calls Render's Create One-Off Job API.
+6. Each job instance registers one `--ephemeral` runner, accepts one job, exits, and is deprovisioned.
 
-## Deployment
+Render One-Off Jobs use the base service's latest successful build and environment snapshot, are billed per second while running, and are deprovisioned when the command exits. The dispatcher remains active; runner compute is created only for queued jobs. See Render's One-Off Jobs documentation.
 
-### 1. Update render.yaml
+## Persistent idempotency and delivery semantics
 
-Edit `render.yaml` and set `GITHUB_REPO` to your target repository (`owner/repo`).
+- The dispatcher requires `REDIS_URL` pointing to a Render Key Value instance in the same region.
+- Use a **paid** Key Value plan with **Journal + Snapshot** persistence. Free Key Value has no persistence and is not acceptable for the production deduplication guarantee.
+- The dispatcher reserves each `workflow_job.id` atomically for seven days. Duplicate webhook deliveries and concurrent dispatcher requests cannot create a second runner for the same job ID.
+- If Render returns any definite 4xx rejection (including 429), the reservation is released so an operator can safely redeliver the failed GitHub webhook. **GitHub does not automatically redeliver failed webhook deliveries.** Failed deliveries must be redelivered manually (or through a separately configured recovery workflow/API process). If the network or a 5xx response leaves the create outcome ambiguous, the reservation is retained to avoid duplicate runners. Such cases require inspection of Render's One-Off Jobs page before manually clearing the Redis key; do not blindly delete it.
+- This is at-most-once dispatch protection, not a fully transactional cross-provider exactly-once guarantee. GitHub and Render do not share a transaction coordinator.
 
-### 2. Deploy via Render Blueprint
+## Compute plan
 
-Push this repo to GitHub and deploy via Render's Blueprint feature. The worker will build and start immediately.
+The dispatcher uses the current small web plan `0.5c-512mb`. One-Off Jobs request `2c-4g` (2 CPU / 4 GB RAM) for the runner, based on Render's current compute-plan identifiers. The image pins GitHub Actions runner `2.339.0` and verifies the Linux x64 archive against its SHA-256 checksum during the build. This is a starting point, not proof that rootless Podman will work; verify resource sizing and pricing in the Render dashboard before creating paid resources.
 
-### 3. Set GITHUB_PAT in the Render Dashboard
+## Required Render configuration
 
-The `GITHUB_PAT` environment variable is marked `sync: false` in the Blueprint, meaning it does not sync from the repo. Set it manually in the Render Dashboard:
+Create the web service from this Blueprint and set these secrets only in Render:
 
-1. Go to Render Dashboard → your worker service → Environment
-2. Add `GITHUB_PAT` with a classic GitHub PAT (repo scope, at minimum `actions:write` on the target repo)
-3. The worker will pick up the change and begin registering
+- `GITHUB_PAT`: fine-grained PAT restricted to repository `Orvex`; Repository permissions **Administration: Read and write** and **Actions: Read-only**.
+- `GITHUB_WEBHOOK_SECRET`: long random secret, also used in the GitHub webhook configuration.
+- `RENDER_API_KEY`: Render API key with permission to create One-Off Jobs for the dispatcher service only, where supported.
+- `RENDER_BASE_SERVICE_ID`: ID of the deployed `orvex-ci-dispatcher` web service.
+- `REDIS_URL`: internal connection URL of a **paid, persistent** Render Key Value instance in Oregon. Create it with Journal + Snapshot persistence and a non-evicting policy. Do not expose its external URL.
 
-## Validating rootless containers
+Create the Key Value instance separately in Render before enabling the dispatcher. It is intentionally not auto-provisioned by this Blueprint to avoid silently creating a recurring paid resource. Use the same region (Oregon) and keep external access disabled. If internal authentication is enabled, use the authenticated internal URL.
 
-Immediately after deploy, validate that Podman can run containers in Render's sandbox:
+Add a GitHub repository webhook on `1826Sow/Orvex` pointing to `https://<render-service-host>/github-webhook`, with the same secret and only the `Workflow jobs` event selected. Do not share secrets in chat.
 
-1. Go to Render Dashboard → your worker service → Shell
-2. Run these commands:
+## Workflow routing
 
-```bash
-# Confirm newuidmap/newgidmap have the setuid bit (required for user namespaces)
-ls -l /usr/bin/newuidmap /usr/bin/newgidmap
-
-# Confirm subuid/subgid ranges are configured
-cat /etc/subuid /etc/subgid
-
-# Smoke test: can Podman run a simple container?
-podman run --rm hello-world
-
-# Harder test: can Podman build and run a container?
-echo -e 'FROM alpine\nRUN echo hi' | podman build -t smoke-test -f - .
-podman run --rm smoke-test
-```
-
-If `newuidmap`/`newgidmap` lack the setuid bit (show `-rwxr-xr-x` instead of `-rwsr-xr-x`), or if `podman run` fails with `Operation not permitted` or a cgroup error, rootless containers are not available in Render's sandbox for this plan. You would then need to pursue an alternative approach for Docker-dependent workflows (out of scope for this plan).
-
-## GitHub Actions Integration
-
-Once deployed and validated, you can reference this runner in your target repo's workflows:
+Only trusted workflows on `main` should request the runner:
 
 ```yaml
-name: Example Workflow
-on: [push]
-
-jobs:
-  build:
-    runs-on: self-hosted
-    steps:
-      - uses: actions/checkout@v4
-      - run: echo "Running on self-hosted runner on Render"
-      # Docker-based steps should work via Podman:
-      - run: docker run --rm hello-world
+runs-on: [self-hosted, linux, x64, orvex-ci]
 ```
 
-The runner will appear in your repo's Settings → Actions → Runners as "Idle" until it picks up a job, "Active" during the job, and disappear after the job completes (ephemeral cleanup).
+Only same-repository pull requests targeting `main` and trusted pushes to `main` are accepted. Fork-origin pull requests and all other events are rejected. Keep workflow permissions read-only, do not expose application or production secrets to jobs, protect `main`, require review, and restrict workflow-file changes. The runner is one-off and is destroyed after one job.
 
-## Notes
+## Credential boundary
 
-- **Continuous billing:** The worker instance runs continuously, even while idle between jobs. It does not scale to zero.
-- **Single concurrent job:** With `numInstances: 1` and one PAT, only one job runs at a time. Parallel or matrix jobs will queue in GitHub.
-- **Broad PAT scope:** A classic PAT with `repo` scope is broad. Consider the security tradeoff for your use case. If the PAT has an expiry, set a calendar reminder to rotate it before expiry.
-- **Plan sizing:** `standard` plan (2 vCPU, 4 GB RAM) is recommended as a starting point for `docker build` workloads; `starter` may be too small.
+The dispatcher and one-off job inherit the base service environment. The root supervisor requires the GitHub PAT to mint runner registration tokens, but removes `GITHUB_PAT`, `RENDER_API_KEY`, `GITHUB_WEBHOOK_SECRET`, `REDIS_URL`, and Render service identifiers from the environment passed to UID 1000 workflow processes. The runner account cannot access the root supervisor's process environment by design; verify this with a live security test before production.
 
-## Troubleshooting
+## Validation status and release gate
 
-- **Runner doesn't appear in GitHub Settings > Actions > Runners:** Check the worker logs in Render's Dashboard. The PAT may be invalid, the repo name may be wrong, or the GitHub API may be unreachable.
-- **Jobs queue but don't start:** The runner may be stuck or crashed. Check the worker logs and the shell output from the validation tests above.
-- **SIGTERM handling is broken:** Manually test by triggering a redeploy while a test job is running and observing whether it finishes gracefully or gets killed immediately.
+Fourteen automated unit tests cover signature rejection, repository/branch/label policy, duplicate suppression, trusted push and same-repository pull-request source verification, fork/non-main-base rejection, rate-limit retry behavior, and ambiguous Render failures using mocked external services. They do not prove a real Docker build or cloud integration.
+
+Before production:
+1. Build the image on Render and confirm the pinned runner archive SHA-256.
+2. The runner now performs a rootless Podman preflight and refuses to accept a workflow if Render's kernel/user-namespace restrictions do not support it; verify that this preflight succeeds on the chosen Render plan.
+3. Verify secrets are absent from workflow process environments.
+4. Send a real test webhook; confirm exactly one One-Off Job is created and a duplicate delivery is suppressed across a dispatcher restart.
+5. Run one harmless trusted-branch job and verify runner deprovisioning.
+6. Test Render 429/5xx/network ambiguity, webhook retry, timeout, cancellation, and Key Value restart recovery.
+7. Confirm actual service and Key Value prices in the workspace before enabling billing. Current public list pricing is approximately $7/month for the `0.5c-512mb` web dispatcher and $10/month for the 256 MB paid Key Value tier, before runner usage; the `2c-4g` one-off runner is billed per second while active. Recheck the live workspace pricing before provisioning.
+
+No Render service, Key Value instance, webhook, PAT, or API key has been created by this repository.

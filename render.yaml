@@ -1,19 +1,29 @@
 services:
-  - type: worker
-    name: gha-runner
+  - type: web
+    name: orvex-ci-dispatcher
     runtime: docker
     region: oregon
-    plan: standard
+    plan: 0.5c-512mb
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    maxShutdownDelaySeconds: 300
+    healthCheckPath: /healthz
     autoDeployTrigger: commit
     envVars:
       - key: GITHUB_PAT
         sync: false
       - key: GITHUB_REPO
         value: 1826Sow/Orvex
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: RENDER_API_KEY
+        sync: false
+      - key: RENDER_BASE_SERVICE_ID
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: ORVEX_RUNNER_PLAN_ID
+        value: 2c-4g
       - key: RUNNER_LABELS
-        value: self-hosted,render,linux,x64
+        value: self-hosted,linux,x64,orvex-ci
       - key: RUNNER_NAME_PREFIX
-        value: render-runner
+        value: orvex-ci
