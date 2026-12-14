@@ -23,7 +23,7 @@ Render One-Off Jobs use the base service's latest successful build and environme
 
 ## Compute plan
 
-The dispatcher uses the current small web plan `0.5c-512mb`. One-Off Jobs request `2c-4g` (2 CPU / 4 GB RAM) for the runner, based on Render's current compute-plan identifiers. This is a starting point, not proof that rootless Podman will work; verify resource sizing and pricing in the Render dashboard before creating paid resources.
+The dispatcher uses the current small web plan `0.5c-512mb`. One-Off Jobs request `2c-4g` (2 CPU / 4 GB RAM) for the runner, based on Render's current compute-plan identifiers. The image pins GitHub Actions runner `2.339.0` and verifies the Linux x64 archive against its SHA-256 checksum during the build. This is a starting point, not proof that rootless Podman will work; verify resource sizing and pricing in the Render dashboard before creating paid resources.
 
 ## Required Render configuration
 
@@ -55,7 +55,7 @@ The dispatcher and one-off job inherit the base service environment. The root su
 
 ## Validation status and release gate
 
-Automated unit tests cover signature rejection, repository/branch/label policy, duplicate suppression, trusted source verification, and the Render create call using mocked external services. They do not prove a real Docker build or cloud integration.
+Eleven automated unit tests cover signature rejection, repository/branch/label policy, duplicate suppression, trusted source verification, rate-limit retry behavior, and ambiguous Render failures using mocked external services. They do not prove a real Docker build or cloud integration.
 
 Before production:
 1. Build the image on Render and confirm the pinned runner archive SHA-256.
