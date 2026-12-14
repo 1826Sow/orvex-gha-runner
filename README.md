@@ -6,7 +6,7 @@
 
 1. GitHub sends a `workflow_job` webhook when a job is queued.
 2. The Render web service verifies the HMAC signature, exact private repository, `orvex-ci` label, and `main` branch.
-3. It queries GitHub's workflow-run API and confirms the run's source repository is exactly `1826Sow/Orvex`.
+3. It queries GitHub's workflow-run API and confirms either a push to `main` or a same-repository `pull_request` targeting `main`; fork PRs and other events are rejected.
 4. It atomically reserves the GitHub workflow-job ID in Render Key Value (Redis-compatible) using `SET NX`.
 5. It calls Render's Create One-Off Job API.
 6. Each job instance registers one `--ephemeral` runner, accepts one job, exits, and is deprovisioned.
@@ -47,7 +47,7 @@ Only trusted workflows on `main` should request the runner:
 runs-on: [self-hosted, linux, x64, orvex-ci]
 ```
 
-Do not route pull-request or fork-origin code to this runner. Protect `main`, require review, and restrict workflow-file changes.
+Only same-repository pull requests targeting `main` and trusted pushes to `main` are accepted. Fork-origin pull requests and all other events are rejected. Keep workflow permissions read-only, do not expose application or production secrets to jobs, protect `main`, require review, and restrict workflow-file changes. The runner is one-off and is destroyed after one job.
 
 ## Credential boundary
 
@@ -55,7 +55,7 @@ The dispatcher and one-off job inherit the base service environment. The root su
 
 ## Validation status and release gate
 
-Eleven automated unit tests cover signature rejection, repository/branch/label policy, duplicate suppression, trusted source verification, rate-limit retry behavior, and ambiguous Render failures using mocked external services. They do not prove a real Docker build or cloud integration.
+Fourteen automated unit tests cover signature rejection, repository/branch/label policy, duplicate suppression, trusted push and same-repository pull-request source verification, fork/non-main-base rejection, rate-limit retry behavior, and ambiguous Render failures using mocked external services. They do not prove a real Docker build or cloud integration.
 
 Before production:
 1. Build the image on Render and confirm the pinned runner archive SHA-256.
