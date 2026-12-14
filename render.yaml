@@ -22,7 +22,7 @@ services:
       - key: REDIS_URL
         sync: false
       - key: ORVEX_RUNNER_PLAN_ID
-        value: 2c-4g
+        value: plan-srv-010
       - key: RUNNER_LABELS
         value: self-hosted,linux,x64,orvex-ci
       - key: RUNNER_NAME_PREFIX
