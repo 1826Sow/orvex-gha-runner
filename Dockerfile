@@ -17,7 +17,7 @@ RUN curl -sSfL -o /tmp/actions-runner.tar.gz "https://github.com/actions/runner/
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl ca-certificates jq git tar gnupg lsb-release libicu72 \
-      util-linux podman podman-docker uidmap fuse-overlayfs slirp4netns dbus-user-session \
+      util-linux podman podman-docker uidmap fuse-overlayfs slirp4netns dbus-user-session libatomic1 \
       python3 python3-venv \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/venv \
@@ -31,7 +31,8 @@ RUN groupadd --gid 1000 runner \
 
 COPY --from=downloader --chown=runner:runner /opt/actions-runner /opt/actions-runner
 RUN mkdir -p /run/user/1000 /home/runner/.local/share/containers \
-    && chown -R runner:runner /opt/actions-runner /home/runner /run/user/1000
+    && chown -R runner:runner /opt/actions-runner /home/runner /run/user/1000 \
+    && chmod 0700 /run/user/1000
 
 COPY entrypoint.sh /opt/actions-runner/entrypoint.sh
 COPY controller.py /opt/orvex/controller.py
