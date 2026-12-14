@@ -2,60 +2,68 @@
 
 **Scope:** dedicated CI infrastructure for the private `1826Sow/Orvex` repository only. This public repository contains runner infrastructure, not ORVEX application code.
 
-## Architecture v2: webhook dispatcher + disposable One-Off Job
+## Architecture v3: webhook dispatcher + disposable One-Off Job
 
-The always-on runner loop has been replaced by this flow:
+1. GitHub sends a `workflow_job` webhook when a job is queued.
+2. The Render web service verifies the HMAC signature, exact private repository, `orvex-ci` label, and `main` branch.
+3. It queries GitHub's workflow-run API and confirms the run's source repository is exactly `1826Sow/Orvex`.
+4. It atomically reserves the GitHub workflow-job ID in Render Key Value (Redis-compatible) using `SET NX`.
+5. It calls Render's Create One-Off Job API.
+6. Each job instance registers one `--ephemeral` runner, accepts one job, exits, and is deprovisioned.
 
-1. GitHub sends the `workflow_job` webhook when a job is queued.
-2. The small Render web service verifies GitHub's HMAC signature, exact repository, private-repository flag, `orvex-ci` label, and trusted `main` branch.
-3. The dispatcher calls Render's Create One-Off Job API.
-4. Render starts a separate job instance from the latest successful image build. The job registers one `--ephemeral` runner, accepts one job, and exits.
-5. Render deprovisions the One-Off Job instance after its command exits. There is no continuously-idle runner.
+Render One-Off Jobs use the base service's latest successful build and environment snapshot, are billed per second while running, and are deprovisioned when the command exits. The dispatcher remains active; runner compute is created only for queued jobs. See Render's One-Off Jobs documentation.
 
-Render documents that One-Off Jobs use the base service's latest successful build and environment configuration, do not access its persistent disk, are billed per second while running, and are deprovisioned when the command exits. The dispatcher is the only continuously running service. Check current Render pricing before deployment.
+## Persistent idempotency and delivery semantics
 
-## Security model and limits
+- The dispatcher requires `REDIS_URL` pointing to a Render Key Value instance in the same region.
+- Use a **paid** Key Value plan with **Journal + Snapshot** persistence. Free Key Value has no persistence and is not acceptable for the production deduplication guarantee.
+- The dispatcher reserves each `workflow_job.id` atomically for seven days. Duplicate webhook deliveries and concurrent dispatcher requests cannot create a second runner for the same job ID.
+- If Render returns a definite non-rate-limit 4xx rejection, the reservation is released so GitHub can retry. If the network or a 5xx response leaves the create outcome ambiguous, the reservation is retained to avoid duplicate runners. Such cases require inspection of Render's One-Off Jobs page before manually clearing the Redis key; do not blindly delete it.
+- This is at-most-once dispatch protection, not a fully transactional cross-provider exactly-once guarantee. GitHub and Render do not share a transaction coordinator.
 
-- The Render web service holds the GitHub PAT, Render API key, and webhook secret. They are never printed.
-- The runner supervisor runs as root and strips all three credentials from the environment passed to UID 1000 workflow processes.
-- The runner installation is writable by UID 1000, but each One-Off Job is a separate disposable instance; no runner filesystem is intentionally reused between jobs.
-- The dispatcher accepts only signed `workflow_job: queued` events for private `1826Sow/Orvex`, with `orvex-ci` label and `head_branch == main`; it then queries GitHub's workflow-run API and verifies `head_repository.full_name == 1826Sow/Orvex` before creating a job.
-- Initial duplicate suppression is in-memory. A dispatcher restart can lose this cache; add durable idempotency before enabling high-volume or production-critical CI.
-- This is not a claim that arbitrary untrusted code is safe. Keep untrusted PRs and fork workflows on GitHub-hosted runners. Protect `main`, require review, and restrict workflow-file changes.
-- The Render API's documented Create Job body exposes `startCommand` and optional `planId`; job environment is inherited from the base service. The supervisor therefore must scrub privileged variables before launching the runner process.
+## Compute plan
+
+The dispatcher uses the current small web plan `0.5c-512mb`. One-Off Jobs request `2c-4g` (2 CPU / 4 GB RAM) for the runner, based on Render's current compute-plan identifiers. This is a starting point, not proof that rootless Podman will work; verify resource sizing and pricing in the Render dashboard before creating paid resources.
 
 ## Required Render configuration
 
-Create the web service from this repository's Blueprint, then set these secrets in the Render dashboard (never in Git):
+Create the web service from this Blueprint and set these secrets only in Render:
 
-- `GITHUB_PAT`: fine-grained PAT, resource owner `1826Sow`, selected repository only `Orvex`, Repository permissions `Administration: Read and write`, short expiry.
-- `GITHUB_WEBHOOK_SECRET`: a long random secret; use the same value in the GitHub webhook configuration.
-- `RENDER_API_KEY`: Render API key limited to the required workspace/service scope if available.
-- `RENDER_BASE_SERVICE_ID`: ID of the deployed `orvex-ci-dispatcher` service (the base service for One-Off Jobs).
+- `GITHUB_PAT`: fine-grained PAT restricted to repository `Orvex`; Repository permissions **Administration: Read and write** and **Actions: Read-only**.
+- `GITHUB_WEBHOOK_SECRET`: long random secret, also used in the GitHub webhook configuration.
+- `RENDER_API_KEY`: Render API key with permission to create One-Off Jobs for the dispatcher service only, where supported.
+- `RENDER_BASE_SERVICE_ID`: ID of the deployed `orvex-ci-dispatcher` web service.
+- `REDIS_URL`: internal connection URL of a **paid, persistent** Render Key Value instance in Oregon. Create it with Journal + Snapshot persistence and a non-evicting policy. Do not expose its external URL.
 
-Add a GitHub repository webhook on `1826Sow/Orvex` pointing to `https://<render-service-host>/github-webhook`, with the same secret and only the `Workflow jobs` event selected. Do not share any secret in chat.
+Create the Key Value instance separately in Render before enabling the dispatcher. It is intentionally not auto-provisioned by this Blueprint to avoid silently creating a recurring paid resource. Use the same region (Oregon) and keep external access disabled. If internal authentication is enabled, use the authenticated internal URL.
+
+Add a GitHub repository webhook on `1826Sow/Orvex` pointing to `https://<render-service-host>/github-webhook`, with the same secret and only the `Workflow jobs` event selected. Do not share secrets in chat.
 
 ## Workflow routing
 
-Only a trusted workflow on `main` should request the runner:
+Only trusted workflows on `main` should request the runner:
 
 ```yaml
 runs-on: [self-hosted, linux, x64, orvex-ci]
 ```
 
-The dispatcher refuses jobs whose head branch is not `main`. Do not send pull-request or fork code to this runner.
+Do not route pull-request or fork-origin code to this runner. Protect `main`, require review, and restrict workflow-file changes.
 
-## Validation status
+## Credential boundary
 
-Static checks can validate syntax and policy wiring, but they do not prove a Render build, webhook delivery, GitHub registration, Podman operation, or successful workflow. Before production use, verify:
+The dispatcher and one-off job inherit the base service environment. The root supervisor requires the GitHub PAT to mint runner registration tokens, but removes `GITHUB_PAT`, `RENDER_API_KEY`, `GITHUB_WEBHOOK_SECRET`, `REDIS_URL`, and Render service identifiers from the environment passed to UID 1000 workflow processes. The runner account cannot access the root supervisor's process environment by design; verify this with a live security test before production.
 
-1. Docker image build succeeds and the runner release checksum remains correct.
-2. Dispatcher health check returns 200.
-3. Invalid webhook signatures return 401; unrelated repos, branches, events, and labels are rejected.
-4. A trusted queued job creates exactly one Render One-Off Job.
-5. The job runs as UID 1000, cannot read root supervisor environment, completes one harmless job, and is deprovisioned.
-6. Rootless Podman build/run works on the chosen Render plan.
-7. Job timeout, failed workflow, cancellation, and dispatcher restart behavior are tested.
-8. GitHub webhook delivery retries do not create duplicate jobs in the production configuration; replace in-memory dedupe with durable idempotency before broad rollout.
+## Validation status and release gate
 
-No Render service has been deployed and no credentials have been created or stored by this repository.
+Automated unit tests cover signature rejection, repository/branch/label policy, duplicate suppression, trusted source verification, and the Render create call using mocked external services. They do not prove a real Docker build or cloud integration.
+
+Before production:
+1. Build the image on Render and confirm the pinned runner archive SHA-256.
+2. Verify rootless Podman works on the chosen Render plan and with the platform's kernel/user-namespace restrictions.
+3. Verify secrets are absent from workflow process environments.
+4. Send a real test webhook; confirm exactly one One-Off Job is created and a duplicate delivery is suppressed across a dispatcher restart.
+5. Run one harmless trusted-branch job and verify runner deprovisioning.
+6. Test Render 429/5xx/network ambiguity, webhook retry, timeout, cancellation, and Key Value restart recovery.
+7. Confirm actual service and Key Value prices in the workspace before enabling billing.
+
+No Render service, Key Value instance, webhook, PAT, or API key has been created by this repository.
