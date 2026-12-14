@@ -75,7 +75,10 @@ RUN_EXIT=$?
 CHILD_PID=""
 set -e
 
-# GitHub automatically removes an --ephemeral runner after its single job.
-CONFIGURED=false
+# GitHub removes a successfully-used --ephemeral runner. On timeout or runner
+# failure, leave CONFIGURED=true so the EXIT trap attempts explicit cleanup.
+if [ "$RUN_EXIT" -eq 0 ]; then
+  CONFIGURED=false
+fi
 echo "One-off runner finished with exit code ${RUN_EXIT}; Render will destroy this job instance."
 exit "$RUN_EXIT"
