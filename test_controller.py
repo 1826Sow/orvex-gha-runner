@@ -6,6 +6,7 @@ import sys
 import types
 import unittest
 from io import BytesIO
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 class FakeRedis:
@@ -153,6 +154,20 @@ class DispatcherTests(unittest.TestCase):
         status, _ = self.send(raw, sig)
         self.assertEqual(status, 202)
         create.assert_not_called()
+
+    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "render_create_job", side_effect=HTTPError("https://render.invalid", 429, "rate limited", {}, BytesIO()))
+    def test_rate_limit_releases_reservation_for_retry(self, create, trusted):
+        status, _ = self.send(signature=self.signature)
+        self.assertEqual(status, 502)
+        self.assertIsNone(self.redis.get("orvex:ci:workflow-job:12345"))
+
+    @patch.object(controller, "trusted_workflow_run", return_value=True)
+    @patch.object(controller, "render_create_job", side_effect=HTTPError("https://render.invalid", 503, "unavailable", {}, BytesIO()))
+    def test_ambiguous_server_error_keeps_reservation(self, create, trusted):
+        status, _ = self.send(signature=self.signature)
+        self.assertEqual(status, 502)
+        self.assertEqual(self.redis.get("orvex:ci:workflow-job:12345"), "dispatching")
 
 if __name__ == "__main__":
     unittest.main()
