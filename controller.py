@@ -22,6 +22,24 @@ def required(name):
         raise RuntimeError(f"Missing required environment variable: {name}")
     return value
 
+def trusted_workflow_run(run_id):
+    # The workflow_job payload does not include the full source repository object.
+    # Resolve the run through GitHub before admitting any runner.
+    token = required("GITHUB_PAT")
+    request = Request(
+        f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        method="GET",
+    )
+    with urlopen(request, timeout=15) as response:
+        run = json.loads(response.read().decode())
+    head_repo = run.get("head_repository") or {}
+    return run.get("head_branch") == "main" and head_repo.get("full_name") == REPO
+
 def render_create_job():
     api_key = required("RENDER_API_KEY")
     service_id = required("RENDER_BASE_SERVICE_ID")
@@ -88,13 +106,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(202, "job does not target ORVEX runner")
             if job.get("head_branch") != "main":
                 return self.respond(403, "only trusted main branch jobs are allowed")
-            head_repository = job.get("head_repository") or {}
-            if head_repository.get("full_name") != REPO:
-                return self.respond(403, "workflow head repository is not trusted")
 
             job_id = str(job.get("id", ""))
-            if not job_id.isdigit():
-                return self.respond(400, "missing workflow job id")
+            run_id = str(job.get("run_id", ""))
+            if not job_id.isdigit() or not run_id.isdigit():
+                return self.respond(400, "missing workflow job or run id")
+            if not trusted_workflow_run(run_id):
+                return self.respond(403, "workflow run is not from trusted main repository")
 
             now = time.time()
             with _lock:
