@@ -2,21 +2,26 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-echo "[1/5] Bash syntax"
+echo "[1/4] Bash syntax"
 bash -n entrypoint.sh
-echo "[2/5] Python syntax"
-python3 -m py_compile controller.py
-echo "[3/5] Private ORVEX repository and trusted runner label"
-grep -Fq 'REPO = "1826Sow/Orvex"' controller.py
-grep -Fq '"orvex-ci" not in labels' controller.py
-echo "[4/5] HMAC verification and branch restriction"
-grep -Fq 'hmac.compare_digest' controller.py
-grep -Fq 'head_branch") != "main"' controller.py
-grep -Fq 'def trusted_workflow_run(run_id):' controller.py
-grep -Fq 'head_repo.get("full_name") == REPO' controller.py
-echo "[5/5] Privileged credentials scrubbed from workflow environment"
-grep -Fq 'env -u GITHUB_PAT -u RENDER_API_KEY -u GITHUB_WEBHOOK_SECRET' entrypoint.sh
-grep -Fq -- '--ephemeral' entrypoint.sh
-grep -Fq './run.sh --once' entrypoint.sh
-grep -Fq 'type: web' render.yaml
-echo "Static validation passed; no Render/GitHub integration test was run."
+echo "[2/4] Python syntax"
+python3 -m py_compile controller.py tests/test_controller.py
+echo "[3/4] Unit tests"
+python3 -m unittest discover -s tests -v
+echo "[4/4] Blueprint and security policy"
+python3 - <<'PY'
+import yaml
+with open("render.yaml", encoding="utf-8") as stream:
+    blueprint = yaml.safe_load(stream)
+services = blueprint["services"]
+web = next(item for item in services if item["name"] == "orvex-ci-dispatcher")
+assert web["plan"] == "0.5c-512mb"
+env = {item["key"]: item for item in web["envVars"]}
+assert env["REDIS_URL"]["sync"] is False
+assert env["ORVEX_RUNNER_PLAN_ID"]["value"] == "2c-4g"
+assert "GITHUB_PAT" in env and env["GITHUB_PAT"]["sync"] is False
+print("Blueprint YAML and required secret/plan declarations passed.")
+PY
+grep -Fq -- '-u REDIS_URL' entrypoint.sh
+grep -Fq 'set(key, "dispatching", nx=True' controller.py
+echo "Static and unit validation passed; no cloud integration test was run."
