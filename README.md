@@ -1,85 +1,55 @@
-# Self-hosted GitHub Actions Runner on Render
+# ORVEX GitHub Actions runner for Render
 
-This repository contains a Render Blueprint (`render.yaml`) and Dockerfile that deploys an ephemeral, self-hosted GitHub Actions runner as a background worker on Render.
+**Scope:** CI worker dedicated to the `1826Sow/Orvex` repository. This repository contains runner infrastructure only; it is not part of the ORVEX application code.
 
-## How it works
+## Status and security boundary
 
-- **Ephemeral lifecycle:** The runner registers to GitHub, accepts exactly one job, deregisters, then loops to accept the next job. This matches GitHub's guidance for autoscaled self-hosted runners and ensures a clean environment per job.
-- **Rootless Podman:** Workflows can use `docker build`/`docker run` via Podman, which runs in rootless mode (no privileged container access needed). This is validated immediately after deploy.
-- **Automatic re-registration:** The entrypoint mints a fresh GitHub registration token via the REST API before each cycle, avoiding token expiry issues.
-- **Graceful shutdown:** SIGTERM handling lets in-flight jobs finish within `maxShutdownDelaySeconds` (default 300s) before the runner deregisters.
+This is a self-hosted CI worker prototype. Do not deploy it for untrusted pull-request code or workflows until the isolation and persistence review is complete. A one-job GitHub runner registration does **not** by itself guarantee that the Render worker container is destroyed after the job. The worker may retain modified files between jobs.
 
-## Deployment
+The supervisor runs as root to keep the repository administration credential out of the workflow process environment. Workflow commands run as the unprivileged `runner` user. This reduces credential exposure but is not a substitute for a fresh VM/container per job and must be validated on Render.
 
-### 1. Update render.yaml
+## Configuration
 
-Edit `render.yaml` and set `GITHUB_REPO` to your target repository (`owner/repo`).
+The Blueprint targets only `1826Sow/Orvex` and registers with the labels:
 
-### 2. Deploy via Render Blueprint
-
-Push this repo to GitHub and deploy via Render's Blueprint feature. The worker will build and start immediately.
-
-### 3. Set GITHUB_PAT in the Render Dashboard
-
-The `GITHUB_PAT` environment variable is marked `sync: false` in the Blueprint, meaning it does not sync from the repo. Set it manually in the Render Dashboard:
-
-1. Go to Render Dashboard → your worker service → Environment
-2. Add `GITHUB_PAT` with a classic GitHub PAT (repo scope, at minimum `actions:write` on the target repo)
-3. The worker will pick up the change and begin registering
-
-## Validating rootless containers
-
-Immediately after deploy, validate that Podman can run containers in Render's sandbox:
-
-1. Go to Render Dashboard → your worker service → Shell
-2. Run these commands:
-
-```bash
-# Confirm newuidmap/newgidmap have the setuid bit (required for user namespaces)
-ls -l /usr/bin/newuidmap /usr/bin/newgidmap
-
-# Confirm subuid/subgid ranges are configured
-cat /etc/subuid /etc/subgid
-
-# Smoke test: can Podman run a simple container?
-podman run --rm hello-world
-
-# Harder test: can Podman build and run a container?
-echo -e 'FROM alpine\nRUN echo hi' | podman build -t smoke-test -f - .
-podman run --rm smoke-test
+```text
+self-hosted,linux,x64,orvex-ci
 ```
 
-If `newuidmap`/`newgidmap` lack the setuid bit (show `-rwxr-xr-x` instead of `-rwsr-xr-x`), or if `podman run` fails with `Operation not permitted` or a cgroup error, rootless containers are not available in Render's sandbox for this plan. You would then need to pursue an alternative approach for Docker-dependent workflows (out of scope for this plan).
+The Render worker is continuously running and billed while idle. It is configured for one worker / one job at a time. Confirm the current Render plan price and resource limits in the dashboard before deploying; the Standard plan is retained as a starting point for container builds.
 
-## GitHub Actions Integration
+## GitHub credential
 
-Once deployed and validated, you can reference this runner in your target repo's workflows:
+Create a **fine-grained personal access token** in GitHub:
+- Resource owner: `1826Sow`
+- Repository access: **Only select repositories** → `Orvex`
+- Repository permissions: **Administration: Read and write**
+- Use the shortest practical expiration and rotate it before expiry.
+
+The token is required because the supervisor calls the repository runner registration-token and remove-token REST endpoints. Do not use a token limited to `Actions: write`; that permission alone does not authorize these endpoints. Do not commit the token, put it in workflow YAML, or send it in chat.
+
+In Render, add it as the secret environment variable `GITHUB_PAT`. The Blueprint intentionally leaves this value unsynchronized.
+
+## Workflow integration
+
+Only after isolation, build, runner registration, Podman, and cleanup tests pass, assign a dedicated trusted job to:
 
 ```yaml
-name: Example Workflow
-on: [push]
-
-jobs:
-  build:
-    runs-on: self-hosted
-    steps:
-      - uses: actions/checkout@v4
-      - run: echo "Running on self-hosted runner on Render"
-      # Docker-based steps should work via Podman:
-      - run: docker run --rm hello-world
+runs-on: [self-hosted, linux, x64, orvex-ci]
 ```
 
-The runner will appear in your repo's Settings → Actions → Runners as "Idle" until it picks up a job, "Active" during the job, and disappear after the job completes (ephemeral cleanup).
+Do not route fork pull requests or other untrusted code to this runner. Start with one harmless diagnostic job on a trusted branch. Do not change all ORVEX workflows at once.
 
-## Notes
+## Required validation before production use
 
-- **Continuous billing:** The worker instance runs continuously, even while idle between jobs. It does not scale to zero.
-- **Single concurrent job:** With `numInstances: 1` and one PAT, only one job runs at a time. Parallel or matrix jobs will queue in GitHub.
-- **Broad PAT scope:** A classic PAT with `repo` scope is broad. Consider the security tradeoff for your use case. If the PAT has an expiry, set a calendar reminder to rotate it before expiry.
-- **Plan sizing:** `standard` plan (2 vCPU, 4 GB RAM) is recommended as a starting point for `docker build` workloads; `starter` may be too small.
+1. Confirm the worker starts and registers only in `1826Sow/Orvex`.
+2. Verify workflow steps run as UID 1000 and cannot read the supervisor's `GITHUB_PAT` environment.
+3. Test that a job cannot alter the supervisor, runner installation, or state used by the next job.
+4. Determine whether Render provides a fresh isolated execution environment for each job. If not, replace the loop-in-one-container design with a disposable worker per job before allowing sensitive workflows.
+5. Test rootless Podman with `podman run --rm hello-world` and a small `podman build`.
+6. Test failed jobs, repeated registration, SIGTERM, and cleanup.
+7. Only then change one selected workflow to the `orvex-ci` label and observe the result.
 
-## Troubleshooting
+## Cost and concurrency
 
-- **Runner doesn't appear in GitHub Settings > Actions > Runners:** Check the worker logs in Render's Dashboard. The PAT may be invalid, the repo name may be wrong, or the GitHub API may be unreachable.
-- **Jobs queue but don't start:** The runner may be stuck or crashed. Check the worker logs and the shell output from the validation tests above.
-- **SIGTERM handling is broken:** Manually test by triggering a redeploy while a test job is running and observing whether it finishes gracefully or gets killed immediately.
+This background worker does not scale to zero in this configuration, so it incurs continuous compute charges even when idle. It handles one job at a time. Check current Render pricing before creating the service.
