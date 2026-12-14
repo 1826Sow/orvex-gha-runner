@@ -20,7 +20,7 @@ web = next(item for item in services if item["name"] == "orvex-ci-dispatcher")
 assert web["plan"] == "0.5c-512mb"
 env = {item["key"]: item for item in web["envVars"]}
 assert env["REDIS_URL"]["sync"] is False
-assert env["ORVEX_RUNNER_PLAN_ID"]["value"] == "2c-4g"
+assert env["ORVEX_RUNNER_PLAN_ID"]["value"] == "plan-srv-010"
 assert "GITHUB_PAT" in env and env["GITHUB_PAT"]["sync"] is False
 print("Blueprint YAML and required secret/plan declarations passed.")
 PY
