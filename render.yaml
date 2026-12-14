@@ -12,7 +12,7 @@ services:
       - key: GITHUB_PAT
         sync: false
       - key: GITHUB_REPO
-        value: false
+        value: 1826Sow/Orvex
       - key: RUNNER_LABELS
         value: self-hosted,render,linux,x64
       - key: RUNNER_NAME_PREFIX
