@@ -18,8 +18,10 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl ca-certificates jq git tar gnupg lsb-release libicu72 \
       util-linux podman podman-docker uidmap fuse-overlayfs slirp4netns dbus-user-session \
-      python3 \
-    && rm -rf /var/lib/apt/lists/*
+      python3 python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir 'redis==6.4.0'
 
 RUN groupadd --gid 1000 runner \
     && useradd --uid 1000 --gid runner --create-home --shell /bin/bash runner \
@@ -36,4 +38,4 @@ COPY controller.py /opt/orvex/controller.py
 RUN chmod 0755 /opt/actions-runner/entrypoint.sh /opt/orvex/controller.py
 
 WORKDIR /opt/actions-runner
-CMD ["python3", "/opt/orvex/controller.py"]
+CMD ["/opt/venv/bin/python", "/opt/orvex/controller.py"]
