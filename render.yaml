@@ -3,7 +3,7 @@ services:
     name: orvex-ci-dispatcher
     runtime: docker
     region: oregon
-    plan: starter
+    plan: 0.5c-512mb
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /healthz
@@ -19,8 +19,10 @@ services:
         sync: false
       - key: RENDER_BASE_SERVICE_ID
         sync: false
+      - key: REDIS_URL
+        sync: false
       - key: ORVEX_RUNNER_PLAN_ID
-        value: plan-srv-010
+        value: 2c-4g
       - key: RUNNER_LABELS
         value: self-hosted,linux,x64,orvex-ci
       - key: RUNNER_NAME_PREFIX
