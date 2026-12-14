@@ -18,7 +18,7 @@ Render One-Off Jobs use the base service's latest successful build and environme
 - The dispatcher requires `REDIS_URL` pointing to a Render Key Value instance in the same region.
 - Use a **paid** Key Value plan with **Journal + Snapshot** persistence. Free Key Value has no persistence and is not acceptable for the production deduplication guarantee.
 - The dispatcher reserves each `workflow_job.id` atomically for seven days. Duplicate webhook deliveries and concurrent dispatcher requests cannot create a second runner for the same job ID.
-- If Render returns a definite non-rate-limit 4xx rejection, the reservation is released so GitHub can retry. If the network or a 5xx response leaves the create outcome ambiguous, the reservation is retained to avoid duplicate runners. Such cases require inspection of Render's One-Off Jobs page before manually clearing the Redis key; do not blindly delete it.
+- If Render returns any definite 4xx rejection (including 429), the reservation is released so GitHub can retry. If the network or a 5xx response leaves the create outcome ambiguous, the reservation is retained to avoid duplicate runners. Such cases require inspection of Render's One-Off Jobs page before manually clearing the Redis key; do not blindly delete it.
 - This is at-most-once dispatch protection, not a fully transactional cross-provider exactly-once guarantee. GitHub and Render do not share a transaction coordinator.
 
 ## Compute plan
