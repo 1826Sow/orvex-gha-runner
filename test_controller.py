@@ -169,5 +169,40 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertEqual(self.redis.get("orvex:ci:workflow-job:12345"), "dispatching")
 
+    @patch.dict(os.environ, {"GITHUB_PAT": "fine-grained-test-token"})
+    @patch("controller.urlopen")
+    def test_trusted_run_queries_github_source_repository(self, urlopen_mock):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({
+                    "head_branch": "main",
+                    "head_repository": {"full_name": controller.REPO},
+                }).encode()
+        urlopen_mock.return_value = FakeResponse()
+        self.assertTrue(controller.trusted_workflow_run("67890"))
+        request = urlopen_mock.call_args.args[0]
+        self.assertIn("/actions/runs/67890", request.full_url)
+        self.assertEqual(request.get_header("Authorization"), "Bearer fine-grained-test-token")
+
+    @patch.dict(os.environ, {"GITHUB_PAT": "fine-grained-test-token"})
+    @patch("controller.urlopen")
+    def test_trusted_run_rejects_external_head_repository(self, urlopen_mock):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({
+                    "head_branch": "main",
+                    "head_repository": {"full_name": "attacker/other"},
+                }).encode()
+        urlopen_mock.return_value = FakeResponse()
+        self.assertFalse(controller.trusted_workflow_run("67890"))
+
 if __name__ == "__main__":
     unittest.main()
