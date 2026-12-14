@@ -59,7 +59,7 @@ Automated unit tests cover signature rejection, repository/branch/label policy, 
 
 Before production:
 1. Build the image on Render and confirm the pinned runner archive SHA-256.
-2. Verify rootless Podman works on the chosen Render plan and with the platform's kernel/user-namespace restrictions.
+2. The runner now performs a rootless Podman preflight and refuses to accept a workflow if Render's kernel/user-namespace restrictions do not support it; verify that this preflight succeeds on the chosen Render plan.
 3. Verify secrets are absent from workflow process environments.
 4. Send a real test webhook; confirm exactly one One-Off Job is created and a duplicate delivery is suppressed across a dispatcher restart.
 5. Run one harmless trusted-branch job and verify runner deprovisioning.
