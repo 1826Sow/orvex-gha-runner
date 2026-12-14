@@ -32,6 +32,7 @@ RUN groupadd --gid 1000 runner \
 COPY --from=downloader --chown=runner:runner /opt/actions-runner /opt/actions-runner
 RUN mkdir -p /run/user/1000 /home/runner/.local/share/containers \
     && chown -R runner:runner /opt/actions-runner /home/runner /run/user/1000 \
+    && chmod 0700 /run/user/1000 \
     && chmod 0700 /run/user/1000
 
 COPY entrypoint.sh /opt/actions-runner/entrypoint.sh
