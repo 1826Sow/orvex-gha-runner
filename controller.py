@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Minimal authenticated GitHub workflow_job -> Render One-Off Job dispatcher."""
+"""Authenticated GitHub workflow_job dispatcher for disposable Render runners."""
 import hashlib
 import hmac
 import json
 import os
-import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+import redis
+
 REPO = "1826Sow/Orvex"
 PORT = int(os.environ.get("PORT", "10000"))
 MAX_BODY = 1024 * 1024
-_seen_jobs = {}
-_lock = threading.Lock()
+IDEMPOTENCY_TTL_SECONDS = 7 * 24 * 60 * 60
+RUNNER_PLAN_ID = os.environ.get("ORVEX_RUNNER_PLAN_ID", "2c-4g")
+_store = None
 
 def required(name):
     value = os.environ.get(name, "")
@@ -22,9 +23,19 @@ def required(name):
         raise RuntimeError(f"Missing required environment variable: {name}")
     return value
 
+def store():
+    global _store
+    if _store is None:
+        _store = redis.Redis.from_url(
+            required("REDIS_URL"),
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=3,
+            health_check_interval=30,
+        )
+    return _store
+
 def trusted_workflow_run(run_id):
-    # The workflow_job payload does not include the full source repository object.
-    # Resolve the run through GitHub before admitting any runner.
     token = required("GITHUB_PAT")
     request = Request(
         f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}",
@@ -45,7 +56,7 @@ def render_create_job():
     service_id = required("RENDER_BASE_SERVICE_ID")
     payload = {
         "startCommand": "/opt/actions-runner/entrypoint.sh",
-        "planId": os.environ.get("ORVEX_RUNNER_PLAN_ID", "plan-srv-010"),
+        "planId": RUNNER_PLAN_ID,
     }
     request = Request(
         f"https://api.render.com/v1/services/{service_id}/jobs",
@@ -61,7 +72,7 @@ def render_create_job():
         return json.loads(response.read().decode())
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ORVEX-CI-Dispatcher/1.0"
+    server_version = "ORVEX-CI-Dispatcher/1.1"
 
     def respond(self, code, message):
         body = json.dumps({"status": message}).encode()
@@ -72,9 +83,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/healthz":
-            return self.respond(200, "ok")
-        return self.respond(404, "not found")
+        if self.path != "/healthz":
+            return self.respond(404, "not found")
+        try:
+            store().ping()
+        except Exception:
+            return self.respond(503, "deduplication store unavailable")
+        return self.respond(200, "ok")
 
     def do_POST(self):
         if self.path != "/github-webhook":
@@ -90,10 +105,9 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(supplied, expected):
                 return self.respond(401, "invalid signature")
 
-            event = self.headers.get("X-GitHub-Event", "")
-            payload = json.loads(raw)
-            if event != "workflow_job":
+            if self.headers.get("X-GitHub-Event", "") != "workflow_job":
                 return self.respond(202, "ignored event")
+            payload = json.loads(raw)
             if payload.get("action") != "queued":
                 return self.respond(202, "ignored workflow_job action")
 
@@ -101,8 +115,7 @@ class Handler(BaseHTTPRequestHandler):
             job = payload.get("workflow_job") or {}
             if repository.get("full_name") != REPO or repository.get("private") is not True:
                 return self.respond(403, "repository not allowed")
-            labels = set(job.get("labels") or [])
-            if "orvex-ci" not in labels:
+            if "orvex-ci" not in set(job.get("labels") or []):
                 return self.respond(202, "job does not target ORVEX runner")
             if job.get("head_branch") != "main":
                 return self.respond(403, "only trusted main branch jobs are allowed")
@@ -114,44 +127,52 @@ class Handler(BaseHTTPRequestHandler):
             if not trusted_workflow_run(run_id):
                 return self.respond(403, "workflow run is not from trusted main repository")
 
-            now = time.time()
-            with _lock:
-                for key, stamp in list(_seen_jobs.items()):
-                    if now - stamp > 86400:
-                        _seen_jobs.pop(key, None)
-                if job_id in _seen_jobs:
-                    return self.respond(202, "duplicate job ignored")
-                _seen_jobs[job_id] = now
+            # Redis SET NX is atomic across dispatcher instances and survives restarts
+            # when the Render Key Value store uses paid journal+snapshot persistence.
+            key = f"orvex:ci:workflow-job:{job_id}"
+            if not store().set(key, "dispatching", nx=True, ex=IDEMPOTENCY_TTL_SECONDS):
+                return self.respond(202, "duplicate job ignored")
 
             try:
                 result = render_create_job()
-            except Exception:
-                with _lock:
-                    _seen_jobs.pop(job_id, None)
+            except HTTPError as exc:
+                # A 4xx response means Render rejected the request. Release the key
+                # so GitHub's retry can safely attempt it again. Keep it for 5xx,
+                # where acceptance may be ambiguous and duplicate execution is riskier.
+                if 400 <= exc.code < 500 and exc.code != 429:
+                    store().delete(key)
                 raise
+            except (URLError, TimeoutError):
+                # Outcome is ambiguous; retain the idempotency key to avoid duplicates.
+                raise
+
+            render_job_id = result.get("id", "unknown")
+            store().set(key, f"created:{render_job_id}", ex=IDEMPOTENCY_TTL_SECONDS)
             print(json.dumps({
                 "event": "render_job_created",
                 "github_job_id": job_id,
-                "render_job_id": result.get("id"),
+                "render_job_id": render_job_id,
                 "repository": REPO,
             }), flush=True)
             return self.respond(202, "one-off runner requested")
         except HTTPError as exc:
             print(f"Render API HTTP error: {exc.code}", flush=True)
-            return self.respond(502, "Render API rejected job creation")
+            return self.respond(502, "Render API rejected or could not confirm job creation")
         except (URLError, TimeoutError) as exc:
-            print(f"Render API connection error: {type(exc).__name__}", flush=True)
-            return self.respond(502, "Render API unavailable")
+            print(f"External API connection error: {type(exc).__name__}", flush=True)
+            return self.respond(502, "external API outcome uncertain; duplicate suppressed")
         except Exception as exc:
             print(f"Webhook processing error: {type(exc).__name__}", flush=True)
-            return self.respond(500, "webhook processing failed")
+            return self.respond(503, "dispatcher dependency or processing failure")
 
     def log_message(self, fmt, *args):
         print("dispatcher: " + fmt % args, flush=True)
 
 if __name__ == "__main__":
     required("GITHUB_WEBHOOK_SECRET")
+    required("GITHUB_PAT")
     required("RENDER_API_KEY")
     required("RENDER_BASE_SERVICE_ID")
+    store().ping()
     print(f"ORVEX CI dispatcher listening on 0.0.0.0:{PORT}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
