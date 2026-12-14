@@ -18,7 +18,7 @@ Render One-Off Jobs use the base service's latest successful build and environme
 - The dispatcher requires `REDIS_URL` pointing to a Render Key Value instance in the same region.
 - Use a **paid** Key Value plan with **Journal + Snapshot** persistence. Free Key Value has no persistence and is not acceptable for the production deduplication guarantee.
 - The dispatcher reserves each `workflow_job.id` atomically for seven days. Duplicate webhook deliveries and concurrent dispatcher requests cannot create a second runner for the same job ID.
-- If Render returns any definite 4xx rejection (including 429), the reservation is released so GitHub can retry. If the network or a 5xx response leaves the create outcome ambiguous, the reservation is retained to avoid duplicate runners. Such cases require inspection of Render's One-Off Jobs page before manually clearing the Redis key; do not blindly delete it.
+- If Render returns any definite 4xx rejection (including 429), the reservation is released so an operator can safely redeliver the failed GitHub webhook. **GitHub does not automatically redeliver failed webhook deliveries.** Failed deliveries must be redelivered manually (or through a separately configured recovery workflow/API process). If the network or a 5xx response leaves the create outcome ambiguous, the reservation is retained to avoid duplicate runners. Such cases require inspection of Render's One-Off Jobs page before manually clearing the Redis key; do not blindly delete it.
 - This is at-most-once dispatch protection, not a fully transactional cross-provider exactly-once guarantee. GitHub and Render do not share a transaction coordinator.
 
 ## Compute plan
@@ -64,6 +64,6 @@ Before production:
 4. Send a real test webhook; confirm exactly one One-Off Job is created and a duplicate delivery is suppressed across a dispatcher restart.
 5. Run one harmless trusted-branch job and verify runner deprovisioning.
 6. Test Render 429/5xx/network ambiguity, webhook retry, timeout, cancellation, and Key Value restart recovery.
-7. Confirm actual service and Key Value prices in the workspace before enabling billing.
+7. Confirm actual service and Key Value prices in the workspace before enabling billing. Current public list pricing is approximately $7/month for the `0.5c-512mb` web dispatcher and $10/month for the 256 MB paid Key Value tier, before runner usage; the `2c-4g` one-off runner is billed per second while active. Recheck the live workspace pricing before provisioning.
 
 No Render service, Key Value instance, webhook, PAT, or API key has been created by this repository.
