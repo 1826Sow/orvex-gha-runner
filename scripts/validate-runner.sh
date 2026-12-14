@@ -16,6 +16,6 @@ grep -Fq 'env -u GITHUB_PAT runuser -u runner -- env' entrypoint.sh
 
 echo "[4/4] Runner executes one job per registration"
 grep -Fq './run.sh --once' entrypoint.sh
-grep -Fq '--ephemeral' entrypoint.sh
+grep -Fq -- '--ephemeral' entrypoint.sh
 
 echo "Static validation passed. This does not replace image-build, Render, Podman, or isolation tests."
