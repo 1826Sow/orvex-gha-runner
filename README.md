@@ -23,7 +23,7 @@ Render One-Off Jobs use the base service's latest successful build and environme
 
 ## Compute plan
 
-The dispatcher uses the current small web plan `0.5c-512mb`. One-Off Jobs request `2c-4g` (2 CPU / 4 GB RAM) for the runner, based on Render's current compute-plan identifiers. The image pins GitHub Actions runner `2.339.0` and verifies the Linux x64 archive against its SHA-256 checksum during the build. This is a starting point, not proof that rootless Podman will work; verify resource sizing and pricing in the Render dashboard before creating paid resources.
+The dispatcher uses the current small web plan `0.5c-512mb`. One-Off Jobs request `plan-srv-010` (2 CPU / 4 GB RAM) for the runner, based on Render's current compute-plan identifiers. The image pins GitHub Actions runner `2.339.0` and verifies the Linux x64 archive against its SHA-256 checksum during the build. This is a starting point, not proof that rootless Podman will work; verify resource sizing and pricing in the Render dashboard before creating paid resources.
 
 ## Required Render configuration
 
